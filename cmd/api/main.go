@@ -82,7 +82,11 @@ func main() {
 		},
 	)
 	ix.SetGapHandler(func(ctx context.Context) { super.Trigger(ctx) })
-	super.StartPeriodic(ctx, time.Duration(cfg.ReconcileIntervalSeconds)*time.Second)
+	if cfg.IndexerEnabled {
+		super.StartPeriodic(ctx, time.Duration(cfg.ReconcileIntervalSeconds)*time.Second)
+	} else {
+		slog.Default().Info("indexer disabled")
+	}
 
 	// Reload log level on SIGHUP so production can be made verbose without a
 	// redeploy: `kill -HUP <pid>` or update LOG_LEVEL and signal.
@@ -96,7 +100,9 @@ func main() {
 		}
 	}()
 
-	go ix.Run(ctx)
+	if cfg.IndexerEnabled {
+		go ix.Run(ctx)
+	}
 
 	srv := &http.Server{
 		Addr: net.JoinHostPort(cfg.Host, cfg.Port),

@@ -46,6 +46,9 @@ them into a Postgres read model the frontend can query.
 | `GET /openapi.json` | OpenAPI 3.1 description of every route above; a drift test keeps it in sync |
 | `GET /metrics` | Prometheus metrics (indexer lag, event/RPC counters, request-duration histogram) |
 
+See [CHANGELOG.md](CHANGELOG.md) for API versions, compatibility notes, and
+migration guidance.
+
 ### List pagination
 
 `/api/institutions`, `/api/grants` and `/api/activity` accept cursor pagination so
@@ -137,7 +140,9 @@ reconciliation ran.
 
 See [.env.example](.env.example): `DATABASE_URL`, `SOROBAN_RPC_URL`,
 `REGISTRY_CONTRACT`, `ESCROW_CONTRACT`, `START_LEDGER` (0 = start at chain
-tip; set below the first tracked event to backfill), `POLL_SECONDS`, `PORT`,
+tip; set below the first tracked event to backfill), `INDEXER_ENABLED` (default
+true; disable on a canary instance sharing the stable database),
+`POLL_SECONDS`, `PORT`,
 `CACHE_MAX_AGE` (seconds of `Cache-Control` on `/api/*` GET responses, which
 also carry an `ETag` so conditional requests get `304`; `/healthz` and
 `/api/indexer` are always `no-store`), `READINESS_MAX_STALE_SECONDS` (how long
@@ -151,7 +156,68 @@ fast).
 
 A Render blueprint is included ([render.yaml](render.yaml)): web service from
 the Dockerfile plus a co-located Postgres, wired with the internal connection
-string.
+string. It also declares the canary reverse proxy and every application
+environment variable. The proxy's stable upstream is wired to the API service
+over Render's private network; the canary upstream defaults to empty. Set
+`CANARY_UPSTREAM_URL` in the proxy service's `envVars` when a candidate is
+available. Add custom DNS names to the proxy service's `domains` list in
+[render.yaml](render.yaml).
+
+### Spin up a new Render environment
+
+1. In Render, create a Blueprint from this repository and sync
+   [render.yaml](render.yaml). The blueprint creates the API, the canary proxy,
+   and Postgres, and wires the private database URL into the API.
+2. Set `ALLOWED_ORIGINS` on the API to the browser frontend's origin if needed.
+   `START_LEDGER=0` starts at the current Soroban tip; set it to an earlier
+   ledger to backfill.
+3. If using a custom API hostname, add it to the proxy's `domains` list in
+   `render.yaml`, sync again, then create the DNS records Render displays.
+4. Point API clients to the proxy's public URL. Set `CANARY_UPSTREAM_URL` in
+   the proxy's environment variables only when a candidate API deployment is
+   ready.
+
+Keep the API and database in the same Render region. The default free Postgres
+plan expires after 30 days; choose a paid plan for a persistent environment.
+
+### Terraform alternative
+
+The equivalent Terraform module is in [terraform/render/](terraform/render/).
+It manages the API service, Postgres, proxy, environment variables, and
+optional custom domains using the official Render provider. See its
+[README](terraform/render/README.md) for credentials and `terraform apply`
+instructions. The provider currently requires a paid web-service plan; the
+module defaults to `starter` and a free database to mirror the Render
+blueprint's database tier.
+
+For operational diagnosis and recovery, see the
+[backend incident response runbook](docs/ops/runbook.md).
+
+### Canary releases
+
+Render preview environments deploy a separate copy of a service but do not
+split production traffic between that copy and the stable deployment. For
+traffic splitting, the blueprint provides a separate `tuitio-canary-proxy`
+service. It receives the stable API's private hostname and port automatically.
+Set `CANARY_UPSTREAM_URL` to the candidate deployment's `http://` or `https://`
+URL when one is available. Configure the frontend or other API clients to use
+the proxy's public URL.
+
+The proxy sends the configured percentage of requests to the canary only after
+the stable deployment has handled at least `CANARY_MIN_REQUESTS` requests.
+It compares rolling 5xx rates over `CANARY_ERROR_WINDOW`; if the canary rate
+exceeds the stable rate by more than `CANARY_ERROR_RATE_TOLERANCE`, it
+permanently stops routing to the canary until the proxy is restarted or
+reconfigured. This rolls traffic back to stable automatically; it does not
+revert or delete the candidate deployment. Check `/canary/status` on the proxy
+to see rollout state and observed rates. Setting `CANARY_TRAFFIC_PERCENT=0`
+disables canary routing. The default error-rate tolerance is zero; increase it
+only if you intentionally want to allow a canary error rate above baseline.
+
+The proxy has its own Dockerfile and Render service so the existing API
+container and deployment remain unchanged. Keep both API deployments connected
+to the same database, and set `INDEXER_ENABLED=false` on the candidate
+deployment so only stable runs the indexer.
 
 The demo runs on Render's free tier, which spins the service down after about
 15 minutes of inactivity, so the first request afterwards pays a cold start. A

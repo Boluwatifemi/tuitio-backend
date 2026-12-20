@@ -140,6 +140,7 @@ func LogConfig(ctx context.Context, c config.Config) {
 		"escrow_contract", c.EscrowContract,
 		"start_ledger", c.StartLedger,
 		"poll_seconds", c.PollSeconds,
+		"indexer_enabled", c.IndexerEnabled,
 		"port", c.Port,
 		"host", c.Host,
 		"allowed_origins", len(c.AllowedOrigins),
